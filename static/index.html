@@ -1672,7 +1672,7 @@ input[type="date"].oa-filter-select { background-image: none; padding-right: 8px
   <div class="main">
     <!-- Connect Claude Code -->
     <div id="page-setup" class="page">
-      <div class="main-header"><h2>Connect Claude Code</h2></div>
+      <div class="main-header"><h2 id="setup-page-title">Connect Claude Desktop</h2></div>
       <div class="main-content" id="setup-content"></div>
     </div>
 
@@ -5886,14 +5886,23 @@ async function saveSessionTtl() {
 
 // ---- Setup ----
 // State for Connect page
+let connectClient = 'claude-desktop';
 let connectPlatform = /Win/.test(navigator.userAgent) ? 'windows' : 'unix';
 let connectWinMode = 'wsl';
 let connectScope = 'user';
+
+const CONNECT_CLIENT_LABELS = {
+  'claude-code': 'Claude Code',
+  'claude-desktop': 'Claude Desktop',
+  'claude-microsoft': 'Claude for Microsoft 365',
+};
 let activeSetupTab = 'sso';
 let vkSetupToken = null;
 let _setupIdpName = '';
 let _setupHasIdps = false;
 let _setupVkEnabled = false;
+let _setupProviders = [];
+let connectDesktopIdp = '';
 
 function platKey() {
   if (connectPlatform === 'unix') return 'unix';
@@ -5958,6 +5967,21 @@ async function renderSetup() {
   _setupVkEnabled = data.settings.virtual_keys_enabled !== false && data.settings.virtual_keys_enabled !== 'false';
   const hasBoth = _setupHasIdps && _setupVkEnabled;
   _setupIdpName = _setupHasIdps ? providers[0].name : '';
+  _setupProviders = providers;
+  if (!providers.some(p => p.name === connectDesktopIdp)) {
+    connectDesktopIdp = providers[0] ? providers[0].name : '';
+  }
+
+  // Client selector (Claude Code / Desktop / Microsoft 365)
+  const clientToggle = `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+      <span style="color:var(--text-secondary);font-size:12px;font-family:var(--font-mono)">Client:</span>
+      <div class="scope-toggle" id="connect-client-toggle">
+        <button onclick="setConnectClient('claude-desktop')" class="scope-btn ${connectClient === 'claude-desktop' ? 'scope-active' : ''}" data-val="claude-desktop">Claude Desktop</button>
+        <button onclick="setConnectClient('claude-microsoft')" class="scope-btn ${connectClient === 'claude-microsoft' ? 'scope-active' : ''}" data-val="claude-microsoft">Claude for Microsoft 365</button>
+        <button onclick="setConnectClient('claude-code')" class="scope-btn ${connectClient === 'claude-code' ? 'scope-active' : ''}" data-val="claude-code">Claude Code</button>
+      </div>
+    </div>`;
 
   // Platform toggles (winmode-toggle visibility driven by CSS)
   const platformToggle = `
@@ -6170,10 +6194,244 @@ async function renderSetup() {
       </div>
     </div>`;
 
-  container.innerHTML = platformToggle + step1 + step2 + step3 + disconnectSection;
+  if (connectClient === 'claude-desktop') {
+    container.innerHTML = clientToggle + desktopSteps();
+  } else {
+    container.innerHTML = clientToggle + platformToggle + step1 + step2 + step3 + disconnectSection;
+  }
 
   // Apply initial state
   syncPlatformUI();
+}
+
+function valueRow(label, id, value) {
+  const safe = value || '';
+  return `
+    <div style="margin:10px 0">
+      <div style="font-size:11px;font-family:var(--font-mono);color:var(--text-secondary);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px">${escHtml(label)}</div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <code id="${id}" style="flex:1;font-size:12px;padding:6px 10px;background:var(--bg-surface);border:1px solid var(--border);border-radius:4px;user-select:all;overflow-wrap:anywhere">${escHtml(safe)}</code>
+        <button class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('${id}').textContent)">Copy</button>
+      </div>
+    </div>`;
+}
+
+function setConnectDesktopIdp(name) {
+  connectDesktopIdp = name;
+  renderSetup();
+}
+
+let desktopPlatform = 'mac';
+function setDesktopPlatform(p) { desktopPlatform = p; renderSetup(); }
+
+function desktopSteps() {
+  if (!_setupHasIdps) {
+    return `
+      <div class="connect-step" id="connect-step-desktop-empty">
+        <div class="connect-step-header">
+          <div class="connect-step-num">!</div>
+          <div class="connect-step-title">SSO required</div>
+        </div>
+        <div class="collapsible-content">
+          <div class="connect-step-body">
+            <p>Claude Desktop connects to this gateway via interactive SSO login. An identity provider must be configured before users can connect.</p>
+            <p style="margin-top:10px"><a href="#" onclick="navigate('settings');return false" style="color:var(--accent)">Configure an identity provider in Settings &rarr;</a></p>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  const selected = _setupProviders.find(p => p.name === connectDesktopIdp) || _setupProviders[0];
+  const idpName = selected.name;
+  const issuerUrl = selected.issuer_url || '';
+  const clientId = selected.client_id || '';
+  const proxyBase = window.location.origin;
+
+  const idpPicker = _setupProviders.length > 1 ? `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+      <span style="color:var(--text-secondary);font-size:12px;font-family:var(--font-mono)">Identity provider:</span>
+      <div class="scope-toggle" id="connect-desktop-idp-toggle">
+        ${_setupProviders.map(p => `<button onclick="setConnectDesktopIdp('${escHtml(p.name)}')" class="scope-btn ${p.name === idpName ? 'scope-active' : ''}" data-val="${escHtml(p.name)}">${escHtml(p.name)}</button>`).join('')}
+      </div>
+    </div>` : '';
+
+  const missingClientId = !clientId ? `<p style="color:var(--yellow);font-size:11px;margin-top:8px">${escHtml(idpName)} has no client ID configured. Set the <code>audience</code> field in <a href="#" onclick="navigate('settings');return false" style="color:var(--accent)">Identity Providers</a>.</p>` : '';
+
+  const platformToggleDesktop = `
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;flex-wrap:wrap">
+      <span style="color:var(--text-secondary);font-size:12px;font-family:var(--font-mono)">Platform:</span>
+      <div class="scope-toggle" id="connect-desktop-platform-toggle">
+        <button onclick="setDesktopPlatform('mac')" class="scope-btn ${desktopPlatform === 'mac' ? 'scope-active' : ''}" data-val="mac">macOS / Linux</button>
+        <button onclick="setDesktopPlatform('win')" class="scope-btn ${desktopPlatform === 'win' ? 'scope-active' : ''}" data-val="win">Windows</button>
+        <button onclick="setDesktopPlatform('manual')" class="scope-btn ${desktopPlatform === 'manual' ? 'scope-active' : ''}" data-val="manual">Manual</button>
+      </div>
+    </div>`;
+
+  // --- macOS / Linux: automated script ---
+  const macSteps = `
+    <div class="connect-step ${step1Collapsed ? 'collapsed' : ''}" id="connect-step-1">
+      <div class="connect-step-header" onclick="toggleStep(1)">
+        <div class="connect-step-num">1</div>
+        <div class="connect-step-title">Install Claude Desktop</div>
+        <span class="connect-step-hint">Skip if already installed</span>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          <p>Download and install Claude Desktop from <a href="https://claude.ai/download" target="_blank">claude.ai/download</a>.</p>
+          <p style="margin-top:10px">Quit Claude Desktop if it's running before continuing &mdash; settings changes only take effect on the next launch.</p>
+        </div>
+      </div>
+    </div>
+    <div class="connect-step" id="connect-step-2">
+      <div class="connect-step-header" onclick="toggleStep(2)">
+        <div class="connect-step-num">2</div>
+        <div class="connect-step-title">Run Setup Script</div>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          ${idpPicker}
+          <p style="margin-bottom:12px">Run the following command in your terminal to automatically configure Claude Desktop:</p>
+          <div style="position:relative">
+            <pre id="desktop-setup-cmd" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:6px;padding:12px 14px;font-size:12px;overflow-x:auto;margin:0"><code>curl -fsSL "${escHtml(proxyBase)}/auth/setup?client=desktop" | bash</code></pre>
+            <button class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('desktop-setup-cmd').textContent)" style="position:absolute;top:8px;right:8px">Copy</button>
+          </div>
+          <p style="margin-top:12px;font-size:12px;color:var(--text-secondary)">The script discovers the gateway&rsquo;s OIDC configuration, writes it to the Claude Desktop config directory, and offers to relaunch the app.</p>
+          ${missingClientId}
+        </div>
+      </div>
+    </div>
+    <div class="connect-step" id="connect-step-3">
+      <div class="connect-step-header" onclick="toggleStep(3)">
+        <div class="connect-step-num">3</div>
+        <div class="connect-step-title">Sign In &amp; Verify</div>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          <p>After Claude Desktop relaunches, click <strong>Continue with gateway</strong> on the login screen.</p>
+          <p style="margin-top:10px">You&rsquo;ll be redirected to ${escHtml(idpName)} to sign in. Once you complete the login, all requests route through this gateway.</p>
+          <p style="margin-top:10px;font-size:12px;color:var(--text-secondary)">Verify traffic is flowing by checking the <a href="#" onclick="navigate('dashboard');return false" style="color:var(--accent)">Dashboard</a> for new requests.</p>
+        </div>
+      </div>
+    </div>`;
+
+  // --- Windows: PowerShell ---
+  const winSteps = `
+    <div class="connect-step ${step1Collapsed ? 'collapsed' : ''}" id="connect-step-1">
+      <div class="connect-step-header" onclick="toggleStep(1)">
+        <div class="connect-step-num">1</div>
+        <div class="connect-step-title">Install Claude Desktop</div>
+        <span class="connect-step-hint">Skip if already installed</span>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          <p>Download and install Claude Desktop from <a href="https://claude.ai/download" target="_blank">claude.ai/download</a>.</p>
+          <p style="margin-top:10px">Quit Claude Desktop if it's running before continuing &mdash; settings changes only take effect on the next launch.</p>
+        </div>
+      </div>
+    </div>
+    <div class="connect-step" id="connect-step-2">
+      <div class="connect-step-header" onclick="toggleStep(2)">
+        <div class="connect-step-num">2</div>
+        <div class="connect-step-title">Run Setup Script</div>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          ${idpPicker}
+          <p style="margin-bottom:12px">Run the following command in PowerShell to automatically configure Claude Desktop:</p>
+          <div style="position:relative">
+            <pre id="desktop-setup-cmd-win" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:6px;padding:12px 14px;font-size:12px;overflow-x:auto;margin:0"><code>irm "${escHtml(proxyBase)}/auth/setup?client=desktop&platform=windows" | iex</code></pre>
+            <button class="btn btn-secondary btn-sm" onclick="copyText(document.getElementById('desktop-setup-cmd-win').textContent)" style="position:absolute;top:8px;right:8px">Copy</button>
+          </div>
+          <p style="margin-top:12px;font-size:12px;color:var(--text-secondary)">The script discovers the gateway&rsquo;s OIDC configuration, writes it to the Claude Desktop config directory, and relaunches the app.</p>
+          ${missingClientId}
+        </div>
+      </div>
+    </div>
+    <div class="connect-step" id="connect-step-3">
+      <div class="connect-step-header" onclick="toggleStep(3)">
+        <div class="connect-step-num">3</div>
+        <div class="connect-step-title">Sign In &amp; Verify</div>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          <p>After Claude Desktop relaunches, click <strong>Continue with gateway</strong> on the login screen.</p>
+          <p style="margin-top:10px">You&rsquo;ll be redirected to ${escHtml(idpName)} to sign in. Once you complete the login, all requests route through this gateway.</p>
+          <p style="margin-top:10px;font-size:12px;color:var(--text-secondary)">Verify traffic is flowing by checking the <a href="#" onclick="navigate('dashboard');return false" style="color:var(--accent)">Dashboard</a> for new requests.</p>
+        </div>
+      </div>
+    </div>`;
+
+  // --- Manual: step-by-step UI instructions ---
+  const manualSteps = `
+    <div class="connect-step ${step1Collapsed ? 'collapsed' : ''}" id="connect-step-1">
+      <div class="connect-step-header" onclick="toggleStep(1)">
+        <div class="connect-step-num">1</div>
+        <div class="connect-step-title">Install Claude Desktop</div>
+        <span class="connect-step-hint">Skip if already installed</span>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          <p>Download and install Claude Desktop from <a href="https://claude.ai/download" target="_blank">claude.ai/download</a>.</p>
+          <p style="margin-top:10px">Quit Claude Desktop if it's running before continuing &mdash; settings changes only take effect on the next launch.</p>
+        </div>
+      </div>
+    </div>
+    <div class="connect-step" id="connect-step-2">
+      <div class="connect-step-header" onclick="toggleStep(2)">
+        <div class="connect-step-num">2</div>
+        <div class="connect-step-title">Enable Developer Mode</div>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          <p style="margin-bottom:12px">In Claude Desktop, enable Developer Mode to access third-party inference configuration:</p>
+          <ol style="margin:0 0 14px 16px;font-size:13px;line-height:2;color:var(--text-secondary)">
+            <li>Open Claude Desktop</li>
+            <li>Go to <strong>Help &rarr; Troubleshooting &rarr; Enable Developer Mode</strong></li>
+            <li>Click <strong>Enable</strong> in the confirmation dialog</li>
+          </ol>
+          <p style="font-size:11px;color:var(--text-muted)">Developer Mode only needs to be enabled once. It persists across restarts.</p>
+        </div>
+      </div>
+    </div>
+    <div class="connect-step" id="connect-step-3">
+      <div class="connect-step-header" onclick="toggleStep(3)">
+        <div class="connect-step-num">3</div>
+        <div class="connect-step-title">Configure Third-Party Inference</div>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          ${idpPicker}
+          <p style="margin-bottom:12px">Open the third-party inference configuration panel:</p>
+          <ol style="margin:0 0 14px 16px;font-size:13px;line-height:2;color:var(--text-secondary)">
+            <li>Click the <strong>menu bar</strong> icon to open the Claude menu</li>
+            <li>Click <strong>Developer</strong></li>
+            <li>Click <strong>Configure Third-Party Inference&hellip;</strong></li>
+          </ol>
+          <p style="margin-bottom:12px">Enter the following values:</p>
+          ${valueRow('Gateway URL', 'desktop-base-url', proxyBase)}
+          ${valueRow('Issuer URL', 'desktop-issuer-url', issuerUrl)}
+          ${valueRow('Client ID', 'desktop-client-id', clientId)}
+          ${missingClientId}
+          <p style="margin-top:14px;font-size:12px;color:var(--text-secondary)">Set <strong>Credential kind</strong> to <code>Interactive Login</code> and <strong>Bearer token</strong> to <code>ID Token</code>.</p>
+        </div>
+      </div>
+    </div>
+    <div class="connect-step" id="connect-step-4">
+      <div class="connect-step-header" onclick="toggleStep(4)">
+        <div class="connect-step-num">4</div>
+        <div class="connect-step-title">Restart &amp; Verify</div>
+      </div>
+      <div class="collapsible-content">
+        <div class="connect-step-body">
+          <p><strong>Restart Claude Desktop</strong> for the new settings to take effect.</p>
+          <p style="margin-top:10px">On first launch with the new configuration, Claude Desktop will redirect you to ${escHtml(idpName)} to sign in. Once you complete the login, all requests route through this gateway.</p>
+          <p style="margin-top:10px;font-size:12px;color:var(--text-secondary)">You can verify traffic is flowing by checking the <a href="#" onclick="navigate('dashboard');return false" style="color:var(--accent)">Dashboard</a> for new requests.</p>
+        </div>
+      </div>
+    </div>`;
+
+  const stepsContent = desktopPlatform === 'mac' ? macSteps : desktopPlatform === 'win' ? winSteps : manualSteps;
+  return platformToggleDesktop + stepsContent;
 }
 
 // Sync all platform-dependent UI without re-rendering
@@ -6181,6 +6439,17 @@ function syncPlatformUI() {
   const container = document.getElementById('setup-content');
   if (!container) return;
   container.dataset.plat = platKey();
+  container.dataset.client = connectClient;
+
+  // Client toggle highlights + page title
+  document.querySelectorAll('#connect-client-toggle .scope-btn').forEach(btn => {
+    btn.classList.toggle('scope-active', btn.dataset.val === connectClient);
+  });
+  const title = document.getElementById('setup-page-title');
+  if (title) {
+    const label = CONNECT_CLIENT_LABELS[connectClient] || 'Claude Code';
+    title.textContent = 'Connect ' + label;
+  }
 
   // Platform toggle highlights
   document.querySelectorAll('#connect-platform-toggle .scope-btn').forEach(btn => {
@@ -6246,6 +6515,11 @@ function toggleStep(n) {
   if (n === 1) step1Collapsed = collapsing;
 }
 
+function setConnectClient(c) {
+  if (!CONNECT_CLIENT_LABELS[c]) return;
+  connectClient = c;
+  renderSetup();
+}
 function setConnectPlatform(p) {
   connectPlatform = p;
   if (p === 'unix') connectWinMode = 'wsl';

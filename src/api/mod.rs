@@ -438,6 +438,8 @@ async fn build_provider_info(
         "name": idp.name,
         "flow_type": "implicit",
         "login_url": login_url,
+        "issuer_url": idp.issuer,
+        "client_id": idp.audience,
     }))
 }
 
@@ -732,6 +734,7 @@ fi
 
 static PROXY_LOGIN_SCRIPT: &str = include_str!("proxy_login.sh");
 static PROXY_LOGIN_SCRIPT_PS1: &str = include_str!("proxy_login.ps1");
+static SETUP_SCRIPT_DESKTOP: &str = include_str!("desktop_setup.sh");
 
 // PowerShell setup script for SSO IDPs — mirrors SETUP_SCRIPT_SSO
 static SETUP_SCRIPT_SSO_PS1: &str = r##"$ErrorActionPreference = 'Stop'
@@ -959,13 +962,17 @@ async fn auth_setup(
         .and_then(|h| h.to_str().ok())
         .unwrap_or("localhost");
     let host_no_port = host.split(':').next().unwrap_or(host);
+    let host_port = host.split(':').nth(1).unwrap_or("");
     // Detect scheme: trust X-Forwarded-Proto from reverse proxies,
     // otherwise default to http for localhost, https for everything else.
+    // Also default to http when an explicit non-443 port is present (e.g. dev mode on :8080).
     let scheme = headers
         .get("x-forwarded-proto")
         .and_then(|h| h.to_str().ok())
         .unwrap_or_else(|| {
             if host_no_port == "localhost" || host_no_port == "127.0.0.1" {
+                "http"
+            } else if !host_port.is_empty() && host_port != "443" {
                 "http"
             } else {
                 "https"
@@ -1000,6 +1007,27 @@ async fn auth_setup(
                 }
             }
         };
+        return ([(axum::http::header::CONTENT_TYPE, "text/plain")], script).into_response();
+    }
+
+    // Desktop setup: /auth/setup?client=desktop — returns Claude Desktop (Cowork 3P) config script
+    let client_param = uri
+        .query()
+        .and_then(|q| q.split('&').find(|p| p.starts_with("client=")))
+        .and_then(|p| p.strip_prefix("client="));
+
+    if client_param == Some("desktop") {
+        let config_name = uri
+            .query()
+            .and_then(|q| q.split('&').find(|p| p.starts_with("name=")))
+            .and_then(|p| p.strip_prefix("name="))
+            .unwrap_or("Default");
+
+        let script = SETUP_SCRIPT_DESKTOP
+            .replace("__PROXY_HOST__", host_no_port)
+            .replace("__PROXY_URL__", &proxy_url)
+            .replace("__CONFIG_NAME__", config_name);
+
         return ([(axum::http::header::CONTENT_TYPE, "text/plain")], script).into_response();
     }
 

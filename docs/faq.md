@@ -216,9 +216,23 @@ In the add-in's sign-in screen, select **Enterprise gateway**, enter your CCAG g
 
 See [Office Integration](office-integration.md) for setup details and requirements.
 
-### Does CCAG work with Claude Code Desktop?
+### Does CCAG work with Claude Desktop (Cowork 3P)?
 
-No. Claude Code Desktop (the Code tab in the Claude desktop app) connects directly to Anthropic's API and does not support custom gateways or `ANTHROPIC_BASE_URL`. Use the Claude Code CLI or IDE extensions (VS Code, JetBrains) instead — both support custom gateways via `ANTHROPIC_BASE_URL`.
+Yes. Claude Desktop supports third-party inference mode ("Cowork 3P") which routes all requests through your gateway. Two setup options:
+
+**Automated (recommended):**
+```bash
+curl -fsSL "https://your-gateway.example.com/auth/setup?client=desktop" | bash
+```
+
+**Manual:**
+1. Open Claude Desktop → Help → Troubleshooting → Enable Developer Mode
+2. Developer → Configure third-party inference
+3. Select "Gateway" as provider
+4. Enter your gateway URL and save
+5. Relaunch and click "Continue with gateway"
+
+The automated script discovers your gateway's OIDC configuration and writes the config to `~/Library/Application Support/Claude-3p/configLibrary/` (macOS). For fleet deployment, export as `.mobileconfig` or `.reg` and distribute via MDM.
 
 ---
 
